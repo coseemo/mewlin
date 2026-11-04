@@ -4,7 +4,7 @@
 Uso:  python build_assets.py [cartella_raw] [cartella_assets] [--tol 130] [--grid cat_idle=3x2]
 
 Metti in ./raw i file con QUESTI nomi (png/jpg/webp):
-  cat_idle, cat_study, cauldron, cat_break   fogli 3x2 (6 frame)      -> GIF
+  cat_idle, cat_study, cat_recall, cat_correct, cauldron, cat_break   fogli 3x2 (6 frame) -> GIF
   bat                                        foglio 4x1 (4 frame)     -> GIF
   plate, button, panel                       immagine singola         -> PNG
   scene_bg                                   sfondo pieno (senza magenta) -> PNG
@@ -27,9 +27,10 @@ PAL = np.array([[int(h[i:i + 2], 16) for i in (1, 3, 5)] for h in PALETTE], dtyp
 
 # nome: (colonne, righe, larghezza max, altezza max, ms per frame)
 SHEETS = {"cat_idle": (3, 2, 160, 102, 250), "cat_study": (3, 2, 190, 120, 160), "cauldron": (3, 2, 82, 77, 140),
+          "cat_recall": (3, 2, 190, 120, 160), "cat_correct": (3, 2, 190, 120, 160),
           "cat_break": (3, 2, 85, 65, 90), "bat": (4, 1, 28, 20, 80)}
 SINGLE = {"plate": (200, 58), "button": (62, 23), "panel": (200, 56)}
-ICONS = ["icon_book", "icon_reset", "icon_gear", "icon_prev", "icon_next", "icon_play", "icon_pause"]
+ICONS = ["icon_book", "icon_reset", "icon_gear", "icon_prev", "icon_next", "icon_play", "icon_pause", "icon_skip"]
 ICON_SIZE = {"icon_play": 22, "icon_pause": 22}   # gli altri 14
 BG = (200, 150)
 
@@ -42,7 +43,8 @@ def load(raw, name):
 
 def key_magenta(img, tol):
     a = np.array(img); r, g, b = (a[..., i].astype(int) for i in range(3))
-    mag = (r > 170) & (b > 170) & (((r + b) // 2 - g) > tol)
+    lo = np.minimum(r, b)
+    mag = ((r > 170) & (b > 170) & (((r + b) // 2 - g) > tol)) | ((lo > 50) & (g < .18 * lo) & (np.abs(r - b) < 30))  # + ombre magenta scure
     a[..., 3] = np.where(mag, 0, a[..., 3]); return Image.fromarray(a)
 
 def union_box(frames):
@@ -104,6 +106,40 @@ def align_frames(frames, maxfrac=.15):
         c = Image.new("RGBA", f.size, (0, 0, 0, 0)); c.paste(f, (dx, dy)); out.append(c)
     return out
 
+GROUP = ["cat_study", "cat_recall", "cat_correct"]   # scene con gatto + calderone: devono combaciare tra loro
+
+def locate(ref, m):
+    """di quanti pixel (dx, dy) va spostata la sagoma m per sovrapporsi a ref (correlazione di Fourier)"""
+    H, W = ref.shape[0] + m.shape[0], ref.shape[1] + m.shape[1]
+    A = np.zeros((H, W), np.float32); B = np.zeros((H, W), np.float32)
+    A[:ref.shape[0], :ref.shape[1]] = ref; B[:m.shape[0], :m.shape[1]] = m
+    cc = np.fft.irfft2(np.fft.rfft2(A) * np.conj(np.fft.rfft2(B)), s=(H, W)); dy, dx = np.unravel_index(cc.argmax(), cc.shape)
+    return (dx - W if dx > W // 2 else dx), (dy - H if dy > H // 2 else dy)
+
+def scene_group(raw, out, o, grids, shown):
+    data = {}
+    for name in GROUP:
+        img = load(raw, name)
+        if img is None: continue
+        cols, rows = grids.get(name, (3, 2))
+        fr = [f for f in cells(key_magenta(img, o.tol), cols, rows) if f.getchannel("A").getbbox()]
+        if o.align == "auto" and len(fr) > 1: fr = align_frames(fr)
+        box = union_box(fr); data[name] = [f.crop(box) for f in fr]
+    if not data: return 0
+    mean = lambda fr: (np.mean([np.array(f.getchannel("A")) > 0 for f in fr], 0) > .5).astype(np.float32)
+    ref = "cat_study" if "cat_study" in data else next(iter(data)); mref = mean(data[ref])
+    pos = {n: ((0, 0) if n == ref else locate(mref, mean(fr))) for n, fr in data.items()}
+    x0 = min(p[0] for p in pos.values()); y0 = min(p[1] for p in pos.values())
+    x1 = max(pos[n][0] + data[n][0].width for n in data); y1 = max(pos[n][1] + data[n][0].height for n in data)
+    tw, th = x1 - x0, y1 - y0; sc = min(190 / tw, 120 / th); cw, ch = max(1, round(tw * sc)), max(1, round(th * sc))
+    for n, fr in data.items():
+        arrs = []
+        for f in fr:
+            c = Image.new("RGBA", (tw, th), (0, 0, 0, 0)); c.paste(f, (pos[n][0] - x0, pos[n][1] - y0)); arrs.append(shrink(c, (cw, ch)))
+        items, pal = finish(arrs); save_gif(items, out / f"{n}.gif", 160, pal); shown.append(Image.fromarray(items[0][0]))
+        print(f"+ {n}.gif  {len(items)} frame  {cw}x{ch}  (scena comune, spostamento rispetto a {ref}: {pos[n]})")
+    return len(data)
+
 def cover43(img, fx=.5):
     """ritaglio 4:3; fx = 0 sinistra ... 1 destra (quale parte di una stanza larga tenere)"""
     w, h = img.size; tw = min(w, int(h * BG[0] / BG[1])); th = int(tw * BG[1] / BG[0]); x0 = int((w - tw) * fx); y0 = (h - th) // 2
@@ -132,6 +168,7 @@ def main():
     ap.add_argument("--align", choices=["auto", "none"], default="auto", help="auto = riallinea i frame (default)")
     ap.add_argument("--palette", choices=["adaptive", "fixed"], default="adaptive", help="adaptive = usa i colori dei tuoi disegni (default)")
     ap.add_argument("--colors", type=int, default=48, help="colori per sprite/GIF")
+    ap.add_argument("--no-group", action="store_true", help="tratta cat_study/recall/correct come fogli indipendenti")
     ap.add_argument("--bg-colors", type=int, default=72, help="colori per lo sfondo")
     ap.add_argument("--bg-x", type=float, default=.5, help="sfondo largo: 0=tieni la sinistra, 1=la destra")
     o = ap.parse_args(); raw, out = Path(o.raw), Path(o.out); out.mkdir(exist_ok=True)
@@ -139,7 +176,9 @@ def main():
     OPT["palette"], OPT["colors"] = o.palette, o.colors
     shown, done = [], 0
 
+    if not o.no_group: done += scene_group(raw, out, o, grids, shown)
     for name, (cols, rows, mw, mh, ms) in SHEETS.items():
+        if name in GROUP and not o.no_group: continue
         img = load(raw, name)
         if img is None: print(f"- {name}: non trovato in {raw}/, salto"); continue
         cols, rows = grids.get(name, (cols, rows))

@@ -1,0 +1,19 @@
+# Mewlin Pomodoro - dipendenze Python
+# Installa con:  pip install -r requirements.txt
+# (consigliato in un venv:  python -m venv --system-site-packages .venv)
+
+# Interfaccia (obbligatorio). Include QtMultimedia per il microfono.
+PyQt6>=6.5
+
+# Pannello chat incorporato (solo --recall). Senza, il testo va negli appunti.
+PyQt6-WebEngine>=6.5
+
+# Trascrizione vocale offline (solo --recall)
+faster-whisper>=1.0
+numpy>=1.24
+
+# Solo per build_assets.py (fogli magenta -> asset)
+pillow>=10.0
+
+# --- Non installabili con pip: servono al sistema ---
+# mpv, yt-dlp, deno   (musica)      es. sudo pacman -S mpv yt-dlp deno

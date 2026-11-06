@@ -1,0 +1,146 @@
+#!/usr/bin/env zsh
+# pomo - lancia Mewlin Pomodoro dalla shell, scegliendo la modalita'.
+#   pomo [normal|recall] [-f] [--fg]    avvia (default: $POMO_DEFAULT_MODE, altrimenti normal)
+#   pomo stop | status | restart [mode] | log [-f] | help
+# Variabili opzionali:  POMO_DIR  POMO_PYTHON  POMO_DEFAULT_MODE  POMO_SKIP_CHECK=1
+
+script=${0:A}                                   # percorso reale (segue i link simbolici)
+dir=${POMO_DIR:-${script:h}}
+app=$dir/mewlin_pomodoro.py
+state=${XDG_STATE_HOME:-$HOME/.local/state}/mewlin-pomodoro
+pidfile=$state/pomo.pid
+logfile=$state/pomo.log
+mkdir -p "$state"
+
+if [[ -n $POMO_PYTHON ]]; then py=$POMO_PYTHON
+elif [[ -x $dir/.venv/bin/python ]]; then py=$dir/.venv/bin/python     # il venv serve a --recall (faster-whisper)
+else py=$(command -v python3 || command -v python); fi
+
+usage() {
+  cat <<'EOF'
+pomo - Mewlin Pomodoro dalla shell
+
+  pomo                     avvia nella modalita' predefinita (normal)
+  pomo normal | n          pomodoro classico: studio -> pausa
+  pomo recall | r          studio -> recall a voce -> correzione -> pausa   (= --recall / --vocal)
+
+  pomo restart [mode]      riavvia (senza mode tiene quella in corso)
+  pomo stop                chiude l'app (e la musica che sta suonando)
+  pomo status              dice se e' in esecuzione e in quale modalita'
+  pomo log [-f]            mostra (o segue) il log dell'app
+
+  -f, --force              se e' gia' aperta in un'altra modalita', la sostituisce
+      --fg                 resta in primo piano nel terminale (utile per il debug)
+
+Variabili:  POMO_DIR (cartella del progetto)  POMO_PYTHON  POMO_DEFAULT_MODE=normal|recall  POMO_SKIP_CHECK=1
+EOF
+}
+
+norm_mode() {
+  case ${1:l} in
+    ''|n|normal|classic|base) print normal ;;
+    r|recall|v|vocal)         print recall ;;
+    *) return 1 ;;
+  esac
+}
+
+running() {                                      # vero se il pid salvato e' davvero Mewlin
+  local p
+  [[ -r $pidfile ]] || return 1
+  read -r p _ < "$pidfile"
+  [[ -n $p && -r /proc/$p/cmdline ]] && [[ "$(tr '\0' ' ' < /proc/$p/cmdline 2>/dev/null)" == *mewlin_pomodoro* ]]
+}
+
+check_deps() {                                   # $1 = mode
+  local missing m
+  missing=("${(@f)$("$py" - "$1" <<'PY' 2>/dev/null
+import importlib.util as u, sys
+need = ["PyQt6"] + (["faster_whisper", "PyQt6.QtMultimedia", "PyQt6.QtWebEngineWidgets"] if sys.argv[1] == "recall" else [])
+for n in need:
+    try:
+        if u.find_spec(n) is None: print(n)
+    except Exception: print(n)
+PY
+)}")
+  missing=(${missing:#})
+  (( ${#missing} )) || return 0
+  for m in $missing; do
+    case $m in
+      PyQt6)                     print -u2 "pomo: manca PyQt6            ->  sudo pacman -S python-pyqt6" ;;
+      faster_whisper)            print -u2 "pomo: manca faster-whisper   ->  $dir/.venv/bin/pip install faster-whisper   (venv: python -m venv --system-site-packages .venv)" ;;
+      PyQt6.QtMultimedia)        print -u2 "pomo: manca il microfono Qt ->  sudo pacman -S qt6-multimedia" ;;
+      PyQt6.QtWebEngineWidgets)  print -u2 "pomo: manca il pannello chat ->  sudo pacman -S python-pyqt6-webengine" ;;
+    esac
+  done
+  [[ ${missing[(i)PyQt6]} -le ${#missing} ]] && return 1     # senza PyQt6 non parte nemmeno: blocco
+  print -u2 "pomo: avvio comunque (il recall potrebbe non funzionare del tutto). Usa POMO_SKIP_CHECK=1 per non vedere questo avviso."
+  return 0
+}
+
+stop_app() {                                     # $1 = quiet
+  local p i
+  if ! running; then rm -f "$pidfile"; [[ $1 == quiet ]] || print "Mewlin non e' in esecuzione."; return 0; fi
+  read -r p _ < "$pidfile"
+  kill -TERM -- -$p 2>/dev/null || kill -TERM $p 2>/dev/null          # tutto il gruppo: app + mpv + trascrizione
+  for i in {1..12}; do kill -0 $p 2>/dev/null || break; sleep 0.25; done
+  kill -0 $p 2>/dev/null && { kill -KILL -- -$p 2>/dev/null || kill -KILL $p 2>/dev/null; }
+  rm -f "$pidfile"
+  [[ $1 == quiet ]] || print "Mewlin chiuso."
+}
+
+start_app() {                                    # $1 = mode, $2 = force, $3 = foreground
+  local mode=$1 force=$2 fg=$3 p m pid i; local -a flags
+  [[ -f $app ]]  || { print -u2 "pomo: non trovo $app (imposta POMO_DIR)"; return 1; }
+  [[ -n $py ]]   || { print -u2 "pomo: python non trovato"; return 1; }
+  if running; then
+    read -r p m < "$pidfile"
+    if [[ $force != 1 ]]; then
+      if [[ $m == $mode ]]; then print "Mewlin e' gia' aperto (modalita' $m, pid $p)."; return 0; fi
+      print -u2 "Mewlin e' gia' aperto in modalita' $m (pid $p). Usa:  pomo restart $mode"; return 1
+    fi
+    stop_app quiet
+  fi
+  [[ -n $POMO_SKIP_CHECK ]] || check_deps $mode || return 1
+  [[ $mode == recall ]] && flags=(--recall)
+  if [[ $fg == 1 ]]; then exec "$py" "$app" $flags; fi
+  print -r -- "--- $(date '+%F %T')  pomo $mode" > "$logfile"
+  if (( $+commands[setsid] )); then setsid "$py" "$app" $flags >> "$logfile" 2>&1 < /dev/null &
+  else nohup "$py" "$app" $flags >> "$logfile" 2>&1 < /dev/null & fi
+  pid=$!
+  print "$pid $mode" > "$pidfile"
+  for i in {1..8}; do sleep 0.25; kill -0 $pid 2>/dev/null || break; done       # se muore subito, mostro il perche'
+  if kill -0 $pid 2>/dev/null; then
+    print "Mewlin avviato (modalita' $mode, pid $pid)."
+  else
+    print -u2 "pomo: l'app si e' chiusa subito. Ultime righe del log:"; tail -n 15 "$logfile" >&2; rm -f "$pidfile"; return 1
+  fi
+}
+
+# ---------- comandi ----------
+case ${1:-} in
+  -h|--help|help) usage; exit 0 ;;
+  stop|quit|q)    stop_app; exit $? ;;
+  status|st)
+    if running; then read -r p m < "$pidfile"; print "In esecuzione: modalita' $m, pid $p, attivo da $(ps -o etime= -p $p | tr -d ' ')"; exit 0
+    else print "Non in esecuzione."; exit 1; fi ;;
+  log|logs)
+    [[ -f $logfile ]] || { print "Nessun log ancora."; exit 0; }
+    if [[ ${2:-} == -f ]]; then tail -n 40 -f "$logfile"; else tail -n 40 "$logfile"; fi; exit 0 ;;
+esac
+
+sub=start mode= force=0 fg=0
+for a in "$@"; do
+  case $a in
+    restart)       sub=restart ;;
+    -f|--force)    force=1 ;;
+    --fg)          fg=1 ;;
+    *)             mode=$(norm_mode "$a") || { print -u2 "pomo: argomento sconosciuto '$a' (prova: pomo help)"; exit 2; } ;;
+  esac
+done
+
+if [[ $sub == restart ]]; then
+  if [[ -z $mode ]] && running; then read -r _ mode < "$pidfile"; fi
+  stop_app quiet; force=0
+fi
+[[ -n $mode ]] || mode=$(norm_mode "${POMO_DEFAULT_MODE:-normal}") || mode=normal
+start_app $mode $force $fg

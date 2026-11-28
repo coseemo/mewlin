@@ -7,7 +7,7 @@ import sys, os, re, json, math, time, wave, shutil, subprocess, tempfile, secret
 import array, argparse, datetime, webbrowser
 from pathlib import Path
 from PyQt6.QtCore import Qt, QTimer, QPointF, QRectF, QRect, QSize, QUrl
-from PyQt6.QtGui import QPainter, QColor, QPen, QBrush, QFont, QFontMetrics, QPainterPath, QPixmap, QMovie, QFontDatabase, QRadialGradient
+from PyQt6.QtGui import QPainter, QColor, QPen, QBrush, QFont, QFontMetrics, QPainterPath, QPixmap, QMovie, QFontDatabase, QRadialGradient, QShortcut, QKeySequence
 from PyQt6.QtWidgets import QApplication, QWidget, QInputDialog, QVBoxLayout, QMessageBox, QDialog, QLabel, QPushButton, QButtonGroup
 try: from PyQt6.QtMultimedia import QAudioSource, QAudioFormat, QMediaDevices; HAVE_MM = True   # serve solo per --recall
 except Exception: HAVE_MM = False
@@ -1067,6 +1067,7 @@ if __name__ == "__main__":
         chooser = QDialog()
         chooser.setWindowTitle("Mewlin Pomodoro")
         chooser.setFixedWidth(380)
+        chooser.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         chooser.setStyleSheet("""
             QDialog { background: #171020; color: #f2e6c8; }
             QLabel#title { color: #f3c969; font-size: 23px; font-weight: 700; }
@@ -1074,16 +1075,15 @@ if __name__ == "__main__":
             QPushButton { background: #2b2039; color: #f2e6c8; border: 1px solid #665184;
                           border-radius: 10px; padding: 13px 16px; text-align: left; font-size: 15px; }
             QPushButton:hover { background: #3b2c50; border-color: #f3c969; }
-            QPushButton:focus { border: 2px solid #f3c969; }
             QPushButton#pomodoro { color: #9bf08a; border-color: #547e52; }
             QPushButton#pomodoro:checked { background: #35402f; border: 2px solid #9bf08a; }
             QPushButton#pomodoro:checked:hover { background: #3f4e36; }
             QPushButton#recall { color: #7ad7ff; border-color: #416b7a; }
             QPushButton#recall:checked { background: #263a45; border: 2px solid #7ad7ff; }
             QPushButton#recall:checked:hover { background: #2d4856; }
-            QPushButton#start { background: #4b3b24; color: #f3c969; border: 1px solid #9a7740;
+            QPushButton#start { background: #4b3b24; color: #f3c969; border: 1px solid #665184;
                                 border-radius: 10px; padding: 11px; font-size: 15px; font-weight: 700; }
-            QPushButton#start:hover { background: #604c2c; border-color: #f3c969; }
+            QPushButton#start:hover { background: #604c2c; border-color: #9a7740; }
             QPushButton#cancel { background: transparent; color: #9d93c4; border: 0; text-align: center; padding: 8px; }
             QPushButton#cancel:hover { color: #f2e6c8; }
         """)
@@ -1111,20 +1111,34 @@ if __name__ == "__main__":
         pomodoro_button.setChecked(True)
         for button in (pomodoro_button, recall_button):
             button.setCursor(Qt.CursorShape.PointingHandCursor)
+            button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
             button.setMinimumHeight(68)
             layout.addWidget(button)
         start_button = QPushButton("Begin session")
         start_button.setObjectName("start")
         start_button.setMinimumHeight(46)
-        start_button.setDefault(True)
+        start_button.setAutoDefault(False)
+        start_button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         cancel_button = QPushButton("Cancel")
         cancel_button.setObjectName("cancel")
         cancel_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        cancel_button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         layout.addWidget(start_button)
         layout.addSpacing(2)
         layout.addWidget(cancel_button)
         start_button.clicked.connect(chooser.accept)
         cancel_button.clicked.connect(chooser.reject)
+        def move_mode(delta):
+            modes = (pomodoro_button, recall_button)
+            current = 0 if mode_group.checkedButton() is pomodoro_button else 1
+            modes[(current + delta) % len(modes)].setChecked(True)
+        for key, delta in ((Qt.Key.Key_Up, -1), (Qt.Key.Key_Down, 1)):
+            shortcut = QShortcut(QKeySequence(key), chooser)
+            shortcut.activated.connect(lambda delta=delta: move_mode(delta))
+        begin_shortcut = QShortcut(QKeySequence(Qt.Key.Key_Return), chooser)
+        begin_shortcut.activated.connect(chooser.accept)
+        enter_shortcut = QShortcut(QKeySequence(Qt.Key.Key_Enter), chooser)
+        enter_shortcut.activated.connect(chooser.accept)
         choice = chooser.exec()
         if choice != QDialog.DialogCode.Accepted: sys.exit(0)
         args.recall = recall_button.isChecked()

@@ -49,6 +49,7 @@ Alla prima trascrizione Whisper scarica il modello scelto. Le parole registrate 
 
 | Incanto | Gesto |
 |---|---|
+| Scegliere il rito all’avvio | `↑` / `↓`, poi `Enter` |
 | Avviare, sospendere o riprendere | clic sul timer o `Spazio` |
 | Azzera il ciclo | clic destro sul timer o pulsante Reset |
 | Saltare alla fase seguente | pulsante Skip |

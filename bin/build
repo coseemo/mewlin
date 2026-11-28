@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+project_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+version=1.0.0
+archive="$project_dir/pkgbuild/mewlin-pomodoro-$version.tar.gz"
+mkdir -p "$project_dir/pkgbuild"
+tar -czf "$archive" \
+  --exclude=.git --exclude=.venv --exclude=__pycache__ \
+  --exclude='*/__pycache__' --transform='s,^,mewlin-pomodoro/,' \
+  -C "$project_dir" mewlin_pomodoro.py assets README.md requirements.txt \
+  pkgbuild/mewlin-pomodoro pkgbuild/mewlin-pomodoro.desktop \
+  pkgbuild/mewlin-pomodoro.svg
+printf 'Created %s\n' "$archive"

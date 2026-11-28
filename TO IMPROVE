@@ -1,7 +1,11 @@
-DA MIGLIORARE:
+COMPLETATO:
 
--fino a che non parte, il gattin riposa
--se la recall è lunga, probabilmente sarebbe
- meglio fare la trascrizione live
--tutte le volte riscarica i modello? altrimenti sarebbe bene scaricarlo
- durante la fase di studio
+- [x] Il gattino dorme mentre il timer è inattivo e si sveglia quando inizia il conto alla rovescia.
+- [x] Durante i recall lunghi, Whisper aggiorna una trascrizione parziale ogni 35 secondi; alla fine usa la trascrizione completa.
+- [x] Il modello Whisper viene precaricato durante la prima fase di studio e resta riutilizzabile nella sessione. I file scaricati vengono conservati nella cache locale di Hugging Face.
+- [x] Pulsante X nell'angolo in alto a destra; chiede conferma se chiuderlo scarterebbe una registrazione o trascrizione.
+- [x] Finestra ridimensionabile e compatibile con il tiling di Hyprland.
+- [x] La chat può continuare la conversazione precedente oppure aprirne una nuova a ogni ciclo; il pannello ha anche un pulsante New.
+- [x] Il pannello chat usa ForceDarkMode di Qt WebEngine.
+- [x] Le fasi si riordinano trascinando le schede in Options → Flow.
+- [x] Un unico launcher chiede quale modalità avviare.

@@ -1,0 +1,31 @@
+pkgname=mewlin-pomodoro
+pkgver=1.0.0
+pkgrel=5
+pkgdesc='A pixel art Pomodoro timer with a wizard cat'
+arch=('any')
+license=('unknown')
+depends=('python' 'python-pyqt6' 'python-pyqt6-webengine')
+optdepends=(
+  'qt6-multimedia: microphone recording for recall mode'
+  'python-numpy: audio conversion for recall mode'
+  'mpv: music playback'
+  'yt-dlp: YouTube music streams'
+  'deno: JavaScript runtime used by yt-dlp'
+  'python-faster-whisper: offline speech transcription and live captions in recall mode'
+)
+source=("mewlin-pomodoro-$pkgver.tar.gz")
+sha256sums=('SKIP')
+
+package() {
+  local appdir="$pkgdir/usr/share/mewlin-pomodoro"
+  install -d "$appdir" "$pkgdir/usr/bin" \
+    "$pkgdir/usr/share/applications" "$pkgdir/usr/share/icons/hicolor/scalable/apps"
+  cp -a "$srcdir/mewlin-pomodoro/mewlin_pomodoro.py" "$appdir/"
+  cp -R "$srcdir/mewlin-pomodoro/assets" "$appdir/"
+  install -Dm755 "$srcdir/mewlin-pomodoro/pkgbuild/mewlin-pomodoro" \
+    "$pkgdir/usr/bin/mewlin-pomodoro"
+  install -Dm644 "$srcdir/mewlin-pomodoro/pkgbuild/mewlin-pomodoro.desktop" \
+    "$pkgdir/usr/share/applications/mewlin-pomodoro.desktop"
+  install -Dm644 "$srcdir/mewlin-pomodoro/pkgbuild/mewlin-pomodoro.svg" \
+    "$pkgdir/usr/share/icons/hicolor/scalable/apps/mewlin-pomodoro.svg"
+}

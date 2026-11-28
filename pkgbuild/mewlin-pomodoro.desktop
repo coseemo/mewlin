@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Mewlin Pomodoro
+Name[it]=Mewlin Pomodoro
+Comment=A pixel art Pomodoro timer with a wizard cat
+Comment[it]=Un timer Pomodoro in pixel art con un gatto stregone
+Exec=mewlin-pomodoro
+Icon=mewlin-pomodoro
+Terminal=false
+Categories=Utility;Clock;
+Keywords=Pomodoro;timer;focus;study;
+StartupWMClass=mewlin-pomodoro

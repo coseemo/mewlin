@@ -3,23 +3,25 @@
 Normale:  python mewlin_pomodoro.py
 Recall:   python mewlin_pomodoro.py --recall  (studio -> recall a voce -> correzione -> pausa; il recall si trascrive con Whisper e ChatGPT web lo corregge)
 (--vocal e' un sinonimo di --recall)"""
-import sys, re, json, math, time, wave, shutil, subprocess, tempfile, secrets, threading, urllib.request
+import sys, os, re, json, math, time, wave, shutil, subprocess, tempfile, secrets, threading, urllib.request
 import array, argparse, datetime, webbrowser
 from pathlib import Path
-from PyQt6.QtCore import Qt, QTimer, QRectF, QRect, QSize, QUrl
+from PyQt6.QtCore import Qt, QTimer, QPointF, QRectF, QRect, QSize, QUrl
 from PyQt6.QtGui import QPainter, QColor, QPen, QBrush, QFont, QFontMetrics, QPainterPath, QPixmap, QMovie, QFontDatabase, QRadialGradient
-from PyQt6.QtWidgets import QApplication, QWidget, QInputDialog, QVBoxLayout
+from PyQt6.QtWidgets import QApplication, QWidget, QInputDialog, QVBoxLayout, QMessageBox, QDialog, QLabel, QPushButton
 try: from PyQt6.QtMultimedia import QAudioSource, QAudioFormat, QMediaDevices; HAVE_MM = True   # serve solo per --recall
 except Exception: HAVE_MM = False
 HAVE_WE = False
 if any(a in sys.argv for a in ("--recall", "--vocal")):   # il browser integrato si carica solo con --recall (e va importato prima di QApplication)
-    try: from PyQt6.QtWebEngineWidgets import QWebEngineView; from PyQt6.QtWebEngineCore import QWebEngineProfile, QWebEnginePage; HAVE_WE = True
+    try: from PyQt6.QtWebEngineWidgets import QWebEngineView; from PyQt6.QtWebEngineCore import QWebEngineProfile, QWebEnginePage, QWebEngineSettings; HAVE_WE = True
     except Exception: pass
 
 W, H = 440, 690
 PW = 560   # larghezza del pannello chat che si apre a destra (solo --recall)
+START_SCALE, MIN_SCALE = .78, .58
 HERE = Path(__file__).resolve().parent
-ASSETS = HERE / "assets"
+PACKAGED_ASSETS = HERE / "assets"
+ASSETS = Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local/share")) / "mewlin-pomodoro/assets"
 CFG = Path.home() / ".config/mewlin-pomodoro/config.json"
 TMP = Path(tempfile.gettempdir())
 LOG = TMP / "mewlin_mpv.log"
@@ -32,6 +34,7 @@ def valid_flow(fl):   # studio sempre per primo; il recall prima della correzion
     return isinstance(fl, list) and sorted(fl) == sorted(DEFAULT_FLOW) and fl[0] == "study" and fl.index("recall") < fl.index("correct")
 DEFAULT = {"v": 3, "cycles": 4, "study": 25, "rest": 5, "channel": 0,
            "recall": 5, "lang": "it", "whisper": "small", "chat_url": "https://chatgpt.com/", "prompt": PROMPT, "fix": 5, "flow": list(DEFAULT_FLOW),   # solo --recall / --talk
+           "chat_mode": "continue", "chat_last_url": "",
            "ntfy_on": False, "ntfy_server": "https://ntfy.sh", "ntfy_topic": "",
            "channels": [["Lofi Girl", "https://www.youtube.com/@LofiGirl/live"],
                         ["Chillhop", "https://www.youtube.com/@ChillhopMusic/live"],
@@ -104,19 +107,20 @@ def stroke(p, path, c, w):
 class Asset:
     def __init__(s, name):
         s.mov = s.pix = s.ref = None
-        for ext in (".gif", ".webp", ".apng", ".png"):
-            f = ASSETS / (name + ext)
-            if not f.exists(): continue
-            if ext == ".png":
-                s.pix = QPixmap(str(f)); s.ref = s.pix.size() if not s.pix.isNull() else None
-            else:
-                m = QMovie(str(f)); m.setCacheMode(QMovie.CacheMode.CacheAll)
-                if m.isValid():
-                    w = h = 0
-                    for i in range(max(1, m.frameCount())):   # canvas = il frame piu' grande, cosi' le posizioni restano fisse
-                        m.jumpToFrame(i); pm = m.currentPixmap(); w, h = max(w, pm.width()), max(h, pm.height())
-                    m.jumpToFrame(0); s.mov = m; s.ref = QSize(w, h) if w else None; m.start()
-            break
+        for folder in (ASSETS, PACKAGED_ASSETS):
+            for ext in (".gif", ".webp", ".apng", ".png"):
+                f = folder / (name + ext)
+                if not f.exists(): continue
+                if ext == ".png":
+                    s.pix = QPixmap(str(f)); s.ref = s.pix.size() if not s.pix.isNull() else None
+                else:
+                    m = QMovie(str(f)); m.setCacheMode(QMovie.CacheMode.CacheAll)
+                    if m.isValid():
+                        w = h = 0
+                        for i in range(max(1, m.frameCount())):   # canvas = il frame piu' grande, cosi' le posizioni restano fisse
+                            m.jumpToFrame(i); pm = m.currentPixmap(); w, h = max(w, pm.width()), max(h, pm.height())
+                        m.jumpToFrame(0); s.mov = m; s.ref = QSize(w, h) if w else None; m.start()
+                if s.pix or s.mov: return
 
     def pixmap(s):
         pm = s.mov.currentPixmap() if s.mov else s.pix
@@ -132,7 +136,7 @@ nome (area massima in pixel finestra) - cosa deve mostrare
 """
 
 def write_readme():
-    ASSETS.mkdir(exist_ok=True)
+    ASSETS.mkdir(parents=True, exist_ok=True)
     body = README + "".join(f"{n}  ({v[2]}x{v[3]}, es. {v[2] // 4}x{v[3] // 4} -> x4) - {v[6]}\n" for n, v in SLOTS.items())
     body += """
 EDITOR POSIZIONI: premi L nell'app. N = prossimo elemento, frecce = sposta (Shift = 5px), + / - = ingrandimento,
@@ -211,12 +215,22 @@ def load_wav16k(path):
     return a.astype(np.float32)
 
 _WM = {}
+_WM_LOCK = threading.Lock()
+_TRANSCRIBE_LOCK = threading.Lock()
+
+def whisper_model(model):
+    with _WM_LOCK:
+        if model not in _WM:
+            from faster_whisper import WhisperModel
+            _WM[model] = WhisperModel(model, device="cpu", compute_type="int8")
+        return _WM[model]
+
 def transcribe(path, model, lang):
     """faster-whisper, locale e offline (il modello si scarica alla prima volta)"""
-    from faster_whisper import WhisperModel
-    if model not in _WM: _WM[model] = WhisperModel(model, device="cpu", compute_type="int8")
-    segs, _ = _WM[model].transcribe(load_wav16k(path), language=None if lang == "auto" else lang, vad_filter=True)
-    return " ".join(x.text.strip() for x in segs).strip()
+    model = whisper_model(model)
+    with _TRANSCRIBE_LOCK:
+        segs, _ = model.transcribe(load_wav16k(path), language=None if lang == "auto" else lang, vad_filter=True)
+        return " ".join(x.text.strip() for x in segs).strip()
 
 
 class ChatPane(QWidget if HAVE_WE else object):
@@ -232,12 +246,15 @@ class ChatPane(QWidget if HAVE_WE else object):
         super().__init__(parent); s.text, s.tries, s.done, s.loaded, s.active = "", 0, True, False, False
         s.prof = prof = QWebEngineProfile("mewlin-chat")   # profilo persistente: il login resta salvato
         prof.setHttpUserAgent(re.sub(r"\sQtWebEngine/\S+", "", prof.httpUserAgent()))
-        s.view = QWebEngineView(s); s.page = QWebEnginePage(prof, s.view); s.page.setBackgroundColor(QColor("#150f22")); s.view.setPage(s.page)
+        s.view = QWebEngineView(s); s.view.setZoomFactor(.8); s.page = QWebEnginePage(prof, s.view); s.page.setBackgroundColor(QColor("#150f22")); s.view.setPage(s.page)
+        dark_mode = getattr(QWebEngineSettings.WebAttribute, "ForceDarkMode", None)
+        if dark_mode is not None: s.page.settings().setAttribute(dark_mode, True)
+        s.page.urlChanged.connect(parent.remember_chat_url)
         lay = QVBoxLayout(s); lay.setContentsMargins(0, 0, 0, 0); lay.addWidget(s.view)
         s.view.loadFinished.connect(lambda ok: setattr(s, "loaded", True))
         s.timer = QTimer(s); s.timer.setInterval(1000); s.timer.timeout.connect(s.tick)
 
-    def start(s, url):   # nuova chat pulita
+    def start(s, url):
         s.text, s.done, s.loaded, s.active, s.tries = "", True, False, True, 0; s.timer.stop(); s.view.load(QUrl(url))
 
     def stop(s): s.timer.stop(); s.text, s.done, s.active = "", True, False; s.view.load(QUrl("about:blank"))
@@ -280,6 +297,7 @@ class App(QWidget):
         s.cfg["v"] = 3
         for k in ("ai_key", "ai_model", "mode", "talk_prompt", "talk_fix_prompt"): s.cfg.pop(k, None)   # residui di versioni precedenti
         if not valid_flow(s.cfg.get("flow")): s.cfg["flow"] = list(DEFAULT_FLOW)
+        if s.cfg.get("chat_mode") not in ("continue", "new"): s.cfg["chat_mode"] = "continue"
         s.idx = 0
         if not s.cfg["ntfy_topic"]: s.cfg["ntfy_topic"] = "mewlin-" + secrets.token_hex(6)
         write_readme(); s.assets = {n: Asset(n) for n in SLOTS}
@@ -290,11 +308,17 @@ class App(QWidget):
         s.left, s.end, s.press, s.cd_played, s.nstat = s.cfg["cycles"], 0, 0, False, ""
         s.proc, s.mstat, s.merr, s.mstart, s.t0, s.t = None, "Off", False, 0, time.monotonic(), 0.0
         s.rec, s.rid, s.transcript, s.pane, s.panel, s.pane_wait = None, 0, "", None, False, False   # solo --recall
+        s.live_text, s.live_busy, s.live_offset, s.live_at = "", False, 0, 0.0
+        s.whisper_loading, s.whisper_error = False, ""
+        s.canvas_scale, s.canvas_x, s.canvas_y = START_SCALE, 0.0, 0.0
+        s.flow_drag_source, s.flow_drag_target = None, None
         s.vstat, s.busy_tr, s.mic, s.toast_txt, s.toast_until = "", False, "", "", 0
         make_meow(MEOW[1], 360, 430, .8, 1700); make_meow(MEOW[2], 520, 380, .5, 2300)
-        s.setWindowTitle("Mewlin Pomodoro" + (" - recall" if vocal else "")); s.setFixedSize(W, H)
+        s.setWindowTitle("Mewlin Pomodoro" + (" - recall" if vocal else ""))
+        s.setMinimumSize(round(W * MIN_SCALE), round(H * MIN_SCALE))
+        s.resize(round(W * START_SCALE), round(H * START_SCALE))
         s.timer = QTimer(s); s.timer.timeout.connect(s.step); s.timer.start(33); s.save()
-        if vocal and HAVE_WE: s.grow(True); QTimer.singleShot(300, lambda: s.show_panel(fresh=True))   # la chat c'e' fin dall'apertura
+        if vocal and HAVE_WE: s.grow(True); QTimer.singleShot(300, s.show_panel)   # la chat c'e' fin dall'apertura
 
     # --- logica ---
     def save(s):
@@ -326,6 +350,7 @@ class App(QWidget):
     def step(s):
         now = time.monotonic(); s.t = now - s.t0
         if s.rec: s.rec.pull(); s.rec.level *= .8
+        if s.rec and s.rec.seconds() - s.live_at >= 35: s.start_live_transcription()
         if s.pane_wait and not s.busy_tr: s.pane_wait = False; s.deliver()   # trascrizione pronta -> nel pannello chat
         if s.proc:
             if s.proc.poll() is not None: s.music_died()
@@ -362,8 +387,11 @@ class App(QWidget):
 
     def enter(s, ph):
         c = s.cfg; s.begin(ph)
-        if ph == "recall":   # nuova chat vuota: durante il recall non si sbircia la correzione precedente
-            if s.panel and s.pane: s.pane.start(c["chat_url"])
+        if ph == "study" and s.vocal: s.preload_whisper()
+        if ph == "recall":
+            s.live_text, s.live_busy, s.live_offset, s.live_at = "", False, 0, 0.0
+            if HAVE_WE and c["chat_mode"] == "new": s.start_new_chat()
+            elif HAVE_WE and s.pane and not s.pane.active: s.pane.start(s.resume_chat_url())
             s.rec_start()
         elif ph == "correct": s.start_correction()
         play_meow(2)
@@ -378,6 +406,18 @@ class App(QWidget):
             fl[i], fl[j] = fl[j], fl[i]
             if valid_flow(fl): s.cfg["flow"] = fl; s.save()
 
+    def reorder_phase(s, source, target):
+        fl = list(s.cfg["flow"])
+        if source == target or not (0 <= source < len(fl) and 0 <= target < len(fl)): return
+        phase = fl.pop(source); fl.insert(target, phase)
+        if valid_flow(fl): s.cfg["flow"] = fl; s.save()
+        else: s.toast("Study must stay first; recall must stay before correction")
+
+    def flow_card_at(s, y):
+        for i in range(len(s.cfg["flow"])):
+            if 100 + i * 78 <= y <= 160 + i * 78: return i
+        return None
+
     def reset(s):
         s.idx = 0
         s.state, s.paused, s.msg, s.left, s.cd_played = "idle", None, None, s.cfg["cycles"], False
@@ -388,6 +428,40 @@ class App(QWidget):
         s.rid += 1; s.transcript = s.vstat = ""
         try: s.rec = Recorder(); s.rec.start(); s.vstat = "Recording..."
         except Exception as e: s.rec, s.vstat = None, "Mic error: " + str(e)[:60]
+
+    def preload_whisper(s):
+        if s.whisper_loading or _WM.get(s.cfg["whisper"]): return
+        s.whisper_loading = True; s.whisper_error = ""; model = s.cfg["whisper"]
+        def load():
+            try: whisper_model(model)
+            except Exception as e: s.whisper_error = str(e)[:90]
+            finally: s.whisper_loading = False
+        threading.Thread(target=load, daemon=True).start()
+
+    def start_live_transcription(s):
+        if s.live_busy or s.whisper_error or not s.rec or not HAVE_MM: return
+        raw = bytes(s.rec.buf); fmt = s.rec.fmt
+        rate, channels = fmt.sampleRate(), fmt.channelCount()
+        frame_bytes = channels * 2
+        offset = max(0, s.live_offset - rate * frame_bytes * 2)  # due secondi di sovrapposizione evitano parole tagliate
+        chunk = raw[offset:]
+        if len(chunk) < rate * frame_bytes * 20: return
+        s.live_busy = True; rid = s.rid; model, lang = s.cfg["whisper"], s.cfg["lang"]
+        path = TMP / f"mewlin_recall_live_{rid}.wav"
+        def run():
+            try:
+                with wave.open(str(path), "wb") as out:
+                    out.setnchannels(channels); out.setsampwidth(2); out.setframerate(rate); out.writeframes(chunk)
+                text = transcribe(path, model, lang)
+                if rid == s.rid:
+                    if text: s.live_text = " ".join(part for part in (s.live_text, text) if part)
+                    s.live_offset = len(raw); s.live_at = len(raw) / (rate * frame_bytes)
+            except Exception as e:
+                if rid == s.rid: s.whisper_error = str(e)[:90]
+            finally:
+                path.unlink(missing_ok=True)
+                if rid == s.rid: s.live_busy = False
+        threading.Thread(target=run, daemon=True).start()
 
     def rec_pause(s, on):
         if s.rec: s.rec.suspend() if on else s.rec.resume()
@@ -416,29 +490,51 @@ class App(QWidget):
     def toast(s, text, secs=6): s.toast_txt, s.toast_until = text, time.monotonic() + secs
 
     def grow(s, on):
-        s.panel = on; s.setFixedSize(W + PW if on else W, H)
-        if s.pane: s.pane.setGeometry(444, 76, PW - 24, H - 96); s.pane.setVisible(on)
-        if on:
-            sc = s.screen(); g = sc.availableGeometry() if sc else None
-            if g and s.x() + s.width() > g.right(): s.move(max(g.left(), g.right() - s.width()), s.y())
+        if s.panel == on: return
+        old_logical = W + (PW if s.panel else 0)
+        scale = max(MIN_SCALE, min(s.width() / old_logical, s.height() / H))
+        if not on and s.pane: s.pane.hide()
+        s.panel = on; new_logical = W + (PW if on else 0)
+        s.setMinimumSize(round(new_logical * MIN_SCALE), round(H * MIN_SCALE))
+        s.resize(max(round(new_logical * scale), s.minimumWidth()), max(round(H * scale), s.minimumHeight()))
+        if on and s.pane: s.pane.show()
+        s.update()
 
     def prepare_pane(s):   # creo il browser (nascosto) poco dopo l'avvio: la prima creazione avvia Chromium e blocca la UI per un paio di secondi
-        if HAVE_WE and s.pane is None: s.pane = ChatPane(s); s.pane.setGeometry(444, 76, PW - 24, H - 96); s.pane.setVisible(s.panel)
+        if HAVE_WE and s.pane is None: s.pane = ChatPane(s); s.pane.setVisible(s.panel)
 
-    def show_panel(s, fresh=False):
+    def remember_chat_url(s, url):
+        value = url.toString()
+        if value and value != "about:blank" and value.startswith(("http://", "https://")):
+            s.cfg["chat_last_url"] = value; s.save()
+
+    def resume_chat_url(s): return s.cfg.get("chat_last_url") or s.cfg["chat_url"]
+
+    def new_chat_url(s):
+        url = QUrl(s.cfg["chat_url"]); host = url.host().lower()
+        if host.endswith("chatgpt.com"): return "https://chatgpt.com/"
+        if host.endswith("claude.ai"): return "https://claude.ai/new"
+        return s.cfg["chat_url"]
+
+    def start_new_chat(s):
         if not HAVE_WE: return
         s.prepare_pane()
         if not s.panel: s.grow(True)
-        if fresh or not s.pane.active: s.pane.start(s.cfg["chat_url"])
+        s.pane.start(s.new_chat_url()); s.pane_wait = False
+
+    def show_panel(s):
+        if not HAVE_WE: return
+        s.prepare_pane()
+        if not s.panel: s.grow(True)
+        if not s.pane.active: s.pane.start(s.resume_chat_url())
         s.pane_wait = bool(s.busy_tr or s.transcript.strip())   # c'e' (o sta arrivando) del testo da incollare
 
     def hide_panel(s):   # chiusura manuale (X, icona microfono, tasto V)
         if not s.panel: return
-        if s.pane: s.pane.stop()
         s.pane_wait = False; s.grow(False)
 
     def start_correction(s):   # il testo arriva nella chat appena la trascrizione e' pronta
-        if HAVE_WE: s.show_panel(fresh=True)
+        if HAVE_WE: s.show_panel()
         else: s.pane_wait = bool(s.busy_tr or s.transcript.strip())
 
     def deliver(s):
@@ -450,7 +546,7 @@ class App(QWidget):
     def panel_status(s):
         if time.monotonic() < s.toast_until: return s.toast_txt
         if s.pane is None: return "Starting the browser..."
-        if s.rec is not None: return "Recording..."
+        if s.rec is not None: return "Recording · live text starts after 35 s" if not s.live_text else "Recording · live text ready"
         if s.busy_tr: return "Transcribing... (first time: downloads the model)"
         if not s.transcript.strip(): return s.vstat or "Chat ready: your recall arrives at the correction"
         if s.pane.done: return "Pasted: check it and press Enter"
@@ -530,6 +626,10 @@ class App(QWidget):
         elif name == "curl":
             v, ok = QInputDialog.getText(s, "Chat site", "Address (es. https://chatgpt.com/ , https://claude.ai/new):", text=s.cfg["chat_url"])
             if ok and v.strip(): s.cfg["chat_url"] = s.fixurl(v); s.save()
+        elif name == "chatmode":
+            s.cfg["chat_mode"] = "new" if s.cfg["chat_mode"] == "continue" else "continue"; s.save()
+            s.toast("Each recall starts a new chat" if s.cfg["chat_mode"] == "new" else "Recall continues the same chat")
+        elif name == "cnew": s.start_new_chat()
         elif name == "pedit":
             v, ok = QInputDialog.getMultiLineText(s, "Prompt", "Testo messo prima della trascrizione:", s.cfg["prompt"])
             if ok and v.strip(): s.cfg["prompt"] = v.strip(); s.save()
@@ -547,8 +647,29 @@ class App(QWidget):
             if k == "cycles" and s.state == "idle": s.left = s.cfg["cycles"]
 
     def mousePressEvent(s, e):
+        point = e.position()
+        point = QPointF((point.x() - s.canvas_x) / s.canvas_scale, (point.y() - s.canvas_y) / s.canvas_scale)
         for r, n in s.hits:
-            if r.contains(e.position()): s.act(n, e.button() == Qt.MouseButton.RightButton); break
+            if r.contains(point):
+                if n.startswith("flowdrag:"):
+                    s.flow_drag_source = int(n.split(":", 1)[1]); s.flow_drag_target = s.flow_drag_source
+                    return
+                if n == "window-close": s.close()
+                else: s.act(n, e.button() == Qt.MouseButton.RightButton)
+                break
+
+    def mouseMoveEvent(s, e):
+        if s.flow_drag_source is None: return
+        point = e.position()
+        point = QPointF((point.x() - s.canvas_x) / s.canvas_scale, (point.y() - s.canvas_y) / s.canvas_scale)
+        s.flow_drag_target = s.flow_card_at(point.y()); s.update()
+
+    def mouseReleaseEvent(s, e):
+        if s.flow_drag_source is None: return
+        source, target = s.flow_drag_source, s.flow_drag_target
+        s.flow_drag_source = s.flow_drag_target = None
+        if target is not None: s.reorder_phase(source, target)
+        s.update()
 
     def apply_speed(s):
         for n, a in s.assets.items():
@@ -586,8 +707,15 @@ class App(QWidget):
         elif k == Qt.Key.Key_Space and s.page == "main": s.act("plate")
 
     def closeEvent(s, e):
+        if s.rec or s.busy_tr:
+            answer = QMessageBox.question(s, "Close Mewlin?", "Discard the current recall and close the app?",
+                                          QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
+                                          QMessageBox.StandardButton.Cancel)
+            if answer != QMessageBox.StandardButton.Yes: e.ignore(); return
         s.rec_stop(True)
-        if s.pane: s.pane.shutdown()
+        if s.pane:
+            s.remember_chat_url(s.pane.page.url())
+            s.pane.shutdown()
         if s.proc: s.proc.terminate()
         s.save(); e.accept()
 
@@ -641,12 +769,30 @@ class App(QWidget):
         if s.blit(p, name, QRectF(cx - sl[2] / 2, cy - sl[3] / 2, sl[2], sl[3])) is None: fallback()
 
     def paintEvent(s, e):
-        p = QPainter(s); s.hits = []; tw = s.width()
-        p.fillRect(0, 0, tw, H, C("#150f22"))
-        for y in range(0, H, 6): p.fillRect(0, y, tw, 1, A("#ffffff", 6))
+        p = QPainter(s); s.hits = []
+        logical_w = W + (PW if s.panel else 0)
+        s.canvas_scale = max(.1, min(s.width() / logical_w, s.height() / H))
+        s.canvas_x = (s.width() - logical_w * s.canvas_scale) / 2
+        s.canvas_y = (s.height() - H * s.canvas_scale) / 2
+        p.fillRect(0, 0, s.width(), s.height(), C("#150f22"))
+        p.translate(s.canvas_x, s.canvas_y); p.scale(s.canvas_scale, s.canvas_scale)
+        for y in range(0, H, 6): p.fillRect(0, y, logical_w, 1, A("#ffffff", 6))
         {"main": s.draw_main, "opts": s.draw_opts, "timers": s.draw_timers, "flow": s.draw_flow, "alerts": s.draw_alerts, "music": s.draw_music, "vopts": s.draw_vopts}[s.page](p)
         if s.panel: s.draw_panel(p)
+        s.draw_close(p)
+        if s.pane: s.update_pane_geometry()
         p.end()
+
+    def draw_close(s, p):
+        x, y = W - 30, 2
+        s.hits.append((QRectF(x, y, 24, 24), "window-close"))
+        pbox(p, x, y, 24, 24, "#2a1d4a", "#a98af0", 4, 2)
+        for i in range(8): rect(p, x + 8 + i, y + 8 + i, 2, 2, PARCH); rect(p, x + 14 - i, y + 8 + i, 2, 2, PARCH)
+
+    def update_pane_geometry(s):
+        if not s.pane: return
+        k, x, y = s.canvas_scale, s.canvas_x, s.canvas_y
+        s.pane.setGeometry(round(x + 444 * k), round(y + 76 * k), round((PW - 24) * k), round((H - 96) * k))
 
     def ambient(s, p):
         """sfondo vivo anche se statico: lanterna che sfarfalla + polvere che sale (config: layout.json -> "ambient")"""
@@ -688,7 +834,11 @@ class App(QWidget):
         if s.busy_tr and math.sin(s.t * 6) > 0: rect(p, cx + 7, cy - 17, 7, 7, GOLD)
         elif s.transcript and not rec: rect(p, cx + 7, cy - 17, 7, 7, GREENL)
         if time.monotonic() < s.toast_until: txt(p, s.toast_txt, 24, 296, 392, 18, 12, GOLD)
+        elif s.state == "recall" and s.whisper_error: txt(p, s.whisper_error, 24, 296, 392, 18, 10, "#ff8a8a", False)
         elif s.state == "recall" and s.vstat.startswith("Mic"): txt(p, s.vstat, 24, 296, 392, 18, 12, "#ff8a8a")
+        if s.state == "recall" and s.live_text:
+            txt(p, "Live: " + s.live_text[-150:], 28, 258, 360, 36, 10, PARCH, False,
+                al=Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop | Qt.TextFlag.TextWordWrap)
 
     def draw_main(s, p):
         t, st = s.t, s.state; s.rects = {}
@@ -805,20 +955,17 @@ class App(QWidget):
 
     def draw_flow(s, p):
         txt(p, "Flow", 0, 16, W, 40, 30, GOLD); lab = s.lab(p); fl = s.cfg["flow"]
-        txt(p, "Order of the phases in each cycle", 0, 68, W, 18, 13, MUTED, False)
+        txt(p, "Drag a card to change the order", 0, 68, W, 18, 13, MUTED, False)
         for i, ph in enumerate(fl):
             y = 100 + i * 78; nm, k, col = PHASE[ph]
-            pbox(p, 40, y, 360, 60, "#2a1d4a", col, 5, 3)
+            s.hits.append((QRectF(40, y, 360, 60), f"flowdrag:{i}"))
+            card_col = CYAN if s.flow_drag_source == i else col
+            pbox(p, 40, y, 360, 60, "#33264f" if s.flow_drag_source == i else "#2a1d4a", card_col, 5, 3)
             txt(p, str(i + 1), 50, y, 30, 60, 24, MUTED); txt(p, nm, 90, y + 6, 200, 28, 20, col, al=LEFT); txt(p, f"{s.cfg[k]} min", 90, y + 36, 200, 16, 12, MUTED, False, al=LEFT)
-            for a, bx, d in (("fup", 318, -1), ("fdn", 364, 1)):
-                t = fl[:]; j = i + d; ok = False
-                if 0 <= j < len(t): t[i], t[j] = t[j], t[i]; ok = valid_flow(t)
-                if ok: s.hits.append((QRectF(bx - 18, y + 12, 36, 36), f"{a}{i}"))
-                pbox(p, bx - 18, y + 12, 36, 36, "#2e2150" if ok else "#1e1636", "#a98af0" if ok else "#3a2f5e", 4, 3)
-                poly(p, [(bx - 8, y + 36), (bx + 8, y + 36), (bx, y + 24)] if d < 0 else [(bx - 8, y + 24), (bx + 8, y + 24), (bx, y + 36)], PARCH if ok else "#4a3f6e")
+            if s.flow_drag_source is not None and s.flow_drag_target == i and s.flow_drag_source != i:
+                p.setBrush(Qt.BrushStyle.NoBrush); p.setPen(QPen(C(CYAN), 2, Qt.PenStyle.DashLine)); p.drawRect(QRectF(38, y - 2, 364, 64))
         txt(p, " -> ".join(PHASE[ph][0].lower() for ph in fl), 0, 420, W, 18, 14, PARCH)
-        txt(p, "Study stays first and recall stays before correction.", 0, 446, W, 16, 12, MUTED, False)
-        txt(p, "Move the rest (or the correction) where you like.", 0, 464, W, 16, 12, MUTED, False)
+        txt(p, "Study stays first; recall comes before correction.", 0, 446, W, 16, 12, MUTED, False)
         lab(s.pill(p, "freset", 110, 496, 220, 40), "Reset default", 15, PARCH)
         lab(s.pill(p, "obk", 120, 620, 200, 50), "Back", 22, PARCH)
 
@@ -854,7 +1001,9 @@ class App(QWidget):
         txt(p, "Chat", 0, y, W, 18, 14, MUTED, sp=1)
         lab(s.pill(p, "curl", 40, y + 24, 360, 38), "Site: " + re.sub(r"^https?://|/.*$", "", s.cfg["chat_url"]), 15, PARCH)
         lab(s.pill(p, "pedit", 40, y + 72, 360, 38), "Edit prompt", 15, GREENL)
-        pr = " ".join(s.cfg["prompt"].split()); txt(p, "Prompt: " + (pr if len(pr) <= 52 else pr[:51] + "..."), 0, y + 118, W, 16, 12, MUTED, False); y += 156
+        chat_mode = "Continue same chat" if s.cfg["chat_mode"] == "continue" else "Start a new chat each cycle"
+        lab(s.pill(p, "chatmode", 40, y + 116, 360, 38), chat_mode, 14, CYAN)
+        pr = " ".join(s.cfg["prompt"].split()); txt(p, "Prompt: " + (pr if len(pr) <= 52 else pr[:51] + "..."), 0, y + 160, W, 16, 12, MUTED, False); y += 200
         txt(p, "In-app chat panel: " + ("ready" if HAVE_WE else "missing -> pip install PyQt6-WebEngine"), 0, y, W, 16, 12, GREENL if HAVE_WE else "#ff8a8a", False)
         txt(p, "The chat opens next to the timer during the correction.", 0, y + 24, W, 16, 12, MUTED, False)
         txt(p, "Mic icon in the scene (or key V) opens / closes it.", 0, y + 42, W, 16, 12, MUTED, False)
@@ -869,6 +1018,7 @@ class App(QWidget):
         u = s.cfg["chat_url"]; txt(p, "ChatGPT" if "chatgpt" in u else re.sub(r"^https?://|/.*$", "", u), x0 + 14, 24, 200, 24, 20, GOLD, al=LEFT)
         txt(p, s.panel_status(), x0 + 14, 48, 330, 18, 11, MUTED, False, al=LEFT)
         ok = bool(s.transcript.strip())
+        lab(s.pill(p, "cnew", 742, 28, 54, 32), "New", 12, CYAN); p.setOpacity(1)
         lab(s.pill(p, "cpaste", 802, 28, 64, 32, ok), "Paste", 12, GREENL); p.setOpacity(1)
         lab(s.pill(p, "ccopy", 872, 28, 62, 32, ok), "Copy", 12, PARCH); p.setOpacity(1)
         lab(s.pill(p, "cclose", 940, 28, 34, 32), "X", 14, "#ff8a8a")
@@ -880,8 +1030,54 @@ if __name__ == "__main__":
     args, rest = ap.parse_known_args()
     if "--talk" in rest: ap.error("la modalita' --talk e' stata rimossa: usa --recall (o --vocal)")   # altrimenti partirebbe in silenzio la modalita' normale
     app = QApplication([sys.argv[0]] + rest)
+    app.setDesktopFileName("mewlin-pomodoro")
+    if not args.recall:
+        chooser = QDialog()
+        chooser.setWindowTitle("Mewlin Pomodoro")
+        chooser.setFixedWidth(380)
+        chooser.setStyleSheet("""
+            QDialog { background: #171020; color: #f2e6c8; }
+            QLabel#title { color: #f3c969; font-size: 23px; font-weight: 700; }
+            QLabel#subtitle { color: #b8accd; font-size: 13px; }
+            QPushButton { background: #2b2039; color: #f2e6c8; border: 1px solid #665184;
+                          border-radius: 10px; padding: 13px 16px; text-align: left; font-size: 15px; }
+            QPushButton:hover { background: #3b2c50; border-color: #f3c969; }
+            QPushButton#pomodoro { color: #9bf08a; border-color: #547e52; }
+            QPushButton#recall { color: #7ad7ff; border-color: #416b7a; }
+            QPushButton#cancel { background: transparent; color: #9d93c4; border: 0; text-align: center; padding: 8px; }
+            QPushButton#cancel:hover { color: #f2e6c8; }
+        """)
+        layout = QVBoxLayout(chooser)
+        layout.setContentsMargins(24, 22, 24, 18)
+        layout.setSpacing(12)
+        title = QLabel("Choose your session")
+        title.setObjectName("title")
+        subtitle = QLabel("Pick a way to focus. You can change this next time.")
+        subtitle.setObjectName("subtitle")
+        subtitle.setWordWrap(True)
+        layout.addWidget(title)
+        layout.addWidget(subtitle)
+        layout.addSpacing(4)
+        pomodoro_button = QPushButton("🍅   Pomodoro\n       Focus and rest in simple cycles")
+        pomodoro_button.setObjectName("pomodoro")
+        recall_button = QPushButton("✦   Recall + LLM chat\n       Study, recall aloud, then review")
+        recall_button.setObjectName("recall")
+        cancel_button = QPushButton("Cancel")
+        cancel_button.setObjectName("cancel")
+        for button in (pomodoro_button, recall_button):
+            button.setMinimumHeight(66)
+            layout.addWidget(button)
+        layout.addSpacing(2)
+        layout.addWidget(cancel_button)
+        pomodoro_button.clicked.connect(chooser.accept)
+        recall_button.clicked.connect(lambda: chooser.done(2))
+        cancel_button.clicked.connect(chooser.reject)
+        choice = chooser.exec()
+        if choice == 2: args.recall = True
+        elif choice != QDialog.DialogCode.Accepted: sys.exit(0)
     write_readme()
-    fid = QFontDatabase.addApplicationFont(str(ASSETS / "font.ttf"))
+    font_path = next((folder / "font.ttf" for folder in (ASSETS, PACKAGED_ASSETS) if (folder / "font.ttf").exists()), None)
+    fid = QFontDatabase.addApplicationFont(str(font_path)) if font_path else -1
     if fid >= 0: FAM.insert(0, QFontDatabase.applicationFontFamilies(fid)[0])
     w = App(vocal=args.recall); w.show()
     sys.exit(app.exec())

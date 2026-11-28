@@ -3,3 +3,7 @@ __pycache__/
 *.py[cod]
 .env
 'TO IMPROVE'
+pkgbuild/*.tar.gz
+pkgbuild/*.pkg.tar.zst
+pkgbuild/src/
+pkgbuild/pkg/

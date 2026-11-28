@@ -8,7 +8,7 @@ import array, argparse, datetime, webbrowser
 from pathlib import Path
 from PyQt6.QtCore import Qt, QTimer, QPointF, QRectF, QRect, QSize, QUrl
 from PyQt6.QtGui import QPainter, QColor, QPen, QBrush, QFont, QFontMetrics, QPainterPath, QPixmap, QMovie, QFontDatabase, QRadialGradient
-from PyQt6.QtWidgets import QApplication, QWidget, QInputDialog, QVBoxLayout, QMessageBox, QDialog, QLabel, QPushButton
+from PyQt6.QtWidgets import QApplication, QWidget, QInputDialog, QVBoxLayout, QMessageBox, QDialog, QLabel, QPushButton, QButtonGroup
 try: from PyQt6.QtMultimedia import QAudioSource, QAudioFormat, QMediaDevices; HAVE_MM = True   # serve solo per --recall
 except Exception: HAVE_MM = False
 HAVE_WE = False
@@ -1074,8 +1074,16 @@ if __name__ == "__main__":
             QPushButton { background: #2b2039; color: #f2e6c8; border: 1px solid #665184;
                           border-radius: 10px; padding: 13px 16px; text-align: left; font-size: 15px; }
             QPushButton:hover { background: #3b2c50; border-color: #f3c969; }
+            QPushButton:focus { border: 2px solid #f3c969; }
             QPushButton#pomodoro { color: #9bf08a; border-color: #547e52; }
+            QPushButton#pomodoro:checked { background: #35402f; border: 2px solid #9bf08a; }
+            QPushButton#pomodoro:checked:hover { background: #3f4e36; }
             QPushButton#recall { color: #7ad7ff; border-color: #416b7a; }
+            QPushButton#recall:checked { background: #263a45; border: 2px solid #7ad7ff; }
+            QPushButton#recall:checked:hover { background: #2d4856; }
+            QPushButton#start { background: #4b3b24; color: #f3c969; border: 1px solid #9a7740;
+                                border-radius: 10px; padding: 11px; font-size: 15px; font-weight: 700; }
+            QPushButton#start:hover { background: #604c2c; border-color: #f3c969; }
             QPushButton#cancel { background: transparent; color: #9d93c4; border: 0; text-align: center; padding: 8px; }
             QPushButton#cancel:hover { color: #f2e6c8; }
         """)
@@ -1092,21 +1100,34 @@ if __name__ == "__main__":
         layout.addSpacing(4)
         pomodoro_button = QPushButton("🍅   Pomodoro\n       Focus and rest in simple cycles")
         pomodoro_button.setObjectName("pomodoro")
+        pomodoro_button.setCheckable(True)
         recall_button = QPushButton("✦   Recall + LLM chat\n       Study, recall aloud, then review")
         recall_button.setObjectName("recall")
+        recall_button.setCheckable(True)
+        mode_group = QButtonGroup(chooser)
+        mode_group.setExclusive(True)
+        mode_group.addButton(pomodoro_button)
+        mode_group.addButton(recall_button)
+        pomodoro_button.setChecked(True)
+        for button in (pomodoro_button, recall_button):
+            button.setCursor(Qt.CursorShape.PointingHandCursor)
+            button.setMinimumHeight(68)
+            layout.addWidget(button)
+        start_button = QPushButton("Begin session")
+        start_button.setObjectName("start")
+        start_button.setMinimumHeight(46)
+        start_button.setDefault(True)
         cancel_button = QPushButton("Cancel")
         cancel_button.setObjectName("cancel")
-        for button in (pomodoro_button, recall_button):
-            button.setMinimumHeight(66)
-            layout.addWidget(button)
+        cancel_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        layout.addWidget(start_button)
         layout.addSpacing(2)
         layout.addWidget(cancel_button)
-        pomodoro_button.clicked.connect(chooser.accept)
-        recall_button.clicked.connect(lambda: chooser.done(2))
+        start_button.clicked.connect(chooser.accept)
         cancel_button.clicked.connect(chooser.reject)
         choice = chooser.exec()
-        if choice == 2: args.recall = True
-        elif choice != QDialog.DialogCode.Accepted: sys.exit(0)
+        if choice != QDialog.DialogCode.Accepted: sys.exit(0)
+        args.recall = recall_button.isChecked()
     write_readme()
     font_path = next((folder / "font.ttf" for folder in (ASSETS, PACKAGED_ASSETS) if (folder / "font.ttf").exists()), None)
     fid = QFontDatabase.addApplicationFont(str(font_path)) if font_path else -1

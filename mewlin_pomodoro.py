@@ -18,7 +18,7 @@ if any(a in sys.argv for a in ("--recall", "--vocal")):   # il browser integrato
 
 W, H = 440, 690
 PW = 560   # larghezza del pannello chat che si apre a destra (solo --recall)
-START_SCALE, MIN_SCALE = .78, .58
+START_SCALE, MIN_SCALE = .82, .60
 HERE = Path(__file__).resolve().parent
 PACKAGED_ASSETS = HERE / "assets"
 ASSETS = Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local/share")) / "mewlin-pomodoro/assets"
@@ -287,6 +287,7 @@ def mic_name():
 class App(QWidget):
     def __init__(s, vocal=False):
         super().__init__()
+        s.setMouseTracking(True)
         s.vocal = vocal
         s.cfg = dict(DEFAULT)
         try:
@@ -305,6 +306,7 @@ class App(QWidget):
         except Exception: s.ov = {}
         s.rects, s.autok, s.edit, s.sel = {}, {}, False, 0; s.apply_speed()
         s.page, s.state, s.msg, s.paused, s.hits = "main", "idle", None, None, []
+        s.hover_name = None
         s.left, s.end, s.press, s.cd_played, s.nstat = s.cfg["cycles"], 0, 0, False, ""
         s.proc, s.mstat, s.merr, s.mstart, s.t0, s.t = None, "Off", False, 0, time.monotonic(), 0.0
         s.rec, s.rid, s.transcript, s.pane, s.panel, s.pane_wait = None, 0, "", None, False, False   # solo --recall
@@ -649,25 +651,41 @@ class App(QWidget):
     def mousePressEvent(s, e):
         point = e.position()
         point = QPointF((point.x() - s.canvas_x) / s.canvas_scale, (point.y() - s.canvas_y) / s.canvas_scale)
-        for r, n in s.hits:
+        for r, n in reversed(s.hits):
             if r.contains(point):
                 if n.startswith("flowdrag:"):
                     s.flow_drag_source = int(n.split(":", 1)[1]); s.flow_drag_target = s.flow_drag_source
+                    s.setCursor(Qt.CursorShape.ClosedHandCursor)
                     return
                 if n == "window-close": s.close()
                 else: s.act(n, e.button() == Qt.MouseButton.RightButton)
                 break
 
     def mouseMoveEvent(s, e):
-        if s.flow_drag_source is None: return
         point = e.position()
         point = QPointF((point.x() - s.canvas_x) / s.canvas_scale, (point.y() - s.canvas_y) / s.canvas_scale)
-        s.flow_drag_target = s.flow_card_at(point.y()); s.update()
+        if s.flow_drag_source is not None:
+            s.flow_drag_target = s.flow_card_at(point.y())
+            s.setCursor(Qt.CursorShape.ClosedHandCursor)
+            s.update()
+            return
+        hovered = next((name for rect, name in reversed(s.hits) if rect.contains(point)), None)
+        if hovered != s.hover_name:
+            s.hover_name = hovered
+            s.setCursor(Qt.CursorShape.PointingHandCursor if hovered else Qt.CursorShape.ArrowCursor)
+            s.update()
+
+    def leaveEvent(s, e):
+        s.hover_name = None
+        if s.flow_drag_source is None: s.setCursor(Qt.CursorShape.ArrowCursor)
+        s.update()
+        super().leaveEvent(e)
 
     def mouseReleaseEvent(s, e):
         if s.flow_drag_source is None: return
         source, target = s.flow_drag_source, s.flow_drag_target
         s.flow_drag_source = s.flow_drag_target = None
+        s.setCursor(Qt.CursorShape.ArrowCursor)
         if target is not None: s.reorder_phase(source, target)
         s.update()
 
@@ -776,12 +794,26 @@ class App(QWidget):
         s.canvas_y = (s.height() - H * s.canvas_scale) / 2
         p.fillRect(0, 0, s.width(), s.height(), C("#150f22"))
         p.translate(s.canvas_x, s.canvas_y); p.scale(s.canvas_scale, s.canvas_scale)
-        for y in range(0, H, 6): p.fillRect(0, y, logical_w, 1, A("#ffffff", 6))
+        for y in range(0, H, 8): p.fillRect(0, y, logical_w, 1, A("#ffffff", 4))
         {"main": s.draw_main, "opts": s.draw_opts, "timers": s.draw_timers, "flow": s.draw_flow, "alerts": s.draw_alerts, "music": s.draw_music, "vopts": s.draw_vopts}[s.page](p)
         if s.panel: s.draw_panel(p)
         s.draw_close(p)
+        s.draw_hover(p)
         if s.pane: s.update_pane_geometry()
         p.end()
+
+    def draw_hover(s, p):
+        """Give every canvas control a clear hover state without changing its hit target."""
+        if not s.hover_name: return
+        for rect, name in reversed(s.hits):
+            if name != s.hover_name: continue
+            color = CYAN if name.startswith("flowdrag:") else ("#ff9ec0" if name == "window-close" else GOLD)
+            p.save()
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.setPen(QPen(C(color), 2))
+            p.drawRoundedRect(rect.adjusted(1, 1, -1, -1), 5, 5)
+            p.restore()
+            break
 
     def draw_close(s, p):
         x, y = W - 30, 2

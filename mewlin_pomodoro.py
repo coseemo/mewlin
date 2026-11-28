@@ -804,7 +804,7 @@ class App(QWidget):
 
     def draw_hover(s, p):
         """Give every canvas control a clear hover state without changing its hit target."""
-        if not s.hover_name: return
+        if not s.hover_name or s.hover_name == "plate": return
         for rect, name in reversed(s.hits):
             if name != s.hover_name: continue
             color = CYAN if name.startswith("flowdrag:") else ("#ff9ec0" if name == "window-close" else GOLD)
@@ -1081,9 +1081,6 @@ if __name__ == "__main__":
             QPushButton#recall { color: #7ad7ff; border-color: #416b7a; }
             QPushButton#recall:checked { background: #263a45; border: 2px solid #7ad7ff; }
             QPushButton#recall:checked:hover { background: #2d4856; }
-            QPushButton#start { background: #4b3b24; color: #f3c969; border: 1px solid #665184;
-                                border-radius: 10px; padding: 11px; font-size: 15px; font-weight: 700; }
-            QPushButton#start:hover { background: #604c2c; border-color: #9a7740; }
             QPushButton#cancel { background: transparent; color: #9d93c4; border: 0; text-align: center; padding: 8px; }
             QPushButton#cancel:hover { color: #f2e6c8; }
         """)
@@ -1114,19 +1111,13 @@ if __name__ == "__main__":
             button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
             button.setMinimumHeight(68)
             layout.addWidget(button)
-        start_button = QPushButton("Begin session")
-        start_button.setObjectName("start")
-        start_button.setMinimumHeight(46)
-        start_button.setAutoDefault(False)
-        start_button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         cancel_button = QPushButton("Cancel")
         cancel_button.setObjectName("cancel")
         cancel_button.setCursor(Qt.CursorShape.PointingHandCursor)
         cancel_button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        layout.addWidget(start_button)
-        layout.addSpacing(2)
         layout.addWidget(cancel_button)
-        start_button.clicked.connect(chooser.accept)
+        pomodoro_button.clicked.connect(chooser.accept)
+        recall_button.clicked.connect(chooser.accept)
         cancel_button.clicked.connect(chooser.reject)
         def move_mode(delta):
             modes = (pomodoro_button, recall_button)
@@ -1135,8 +1126,8 @@ if __name__ == "__main__":
         for key, delta in ((Qt.Key.Key_Up, -1), (Qt.Key.Key_Down, 1)):
             shortcut = QShortcut(QKeySequence(key), chooser)
             shortcut.activated.connect(lambda delta=delta: move_mode(delta))
-        begin_shortcut = QShortcut(QKeySequence(Qt.Key.Key_Return), chooser)
-        begin_shortcut.activated.connect(chooser.accept)
+        return_shortcut = QShortcut(QKeySequence(Qt.Key.Key_Return), chooser)
+        return_shortcut.activated.connect(chooser.accept)
         enter_shortcut = QShortcut(QKeySequence(Qt.Key.Key_Enter), chooser)
         enter_shortcut.activated.connect(chooser.accept)
         choice = chooser.exec()

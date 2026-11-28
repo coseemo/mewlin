@@ -1,6 +1,6 @@
 pkgname=mewlin-pomodoro
 pkgver=1.0.0
-pkgrel=8
+pkgrel=9
 pkgdesc='A pixel art Pomodoro timer with a wizard cat'
 arch=('any')
 license=('unknown')
